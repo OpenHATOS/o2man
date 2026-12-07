@@ -1,6 +1,6 @@
 {
   "name": "o2man",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Manage and query OpenObserve: an o2man CLI skill plus a read-only MCP server for logs, metrics and traces.",
   "repository": "https://github.com/OpenHATOS/o2man",
   "license": "MIT",
