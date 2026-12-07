@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "o2man": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-launch.sh",
+      "env": {
+        "O2MAN_URL": "${user_config.openobserve_url}",
+        "O2MAN_EMAIL": "${user_config.openobserve_email}",
+        "O2MAN_PASSWORD": "${user_config.openobserve_password}",
+        "O2MAN_ORG": "${user_config.openobserve_org}",
+        "O2MAN_SOPS_FILE": "${user_config.sops_file}"
+      }
+    }
+  }
+}

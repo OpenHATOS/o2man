@@ -1,0 +1,12 @@
+{
+  "name": "openhatos",
+  "description": "OpenHATOS Claude Code plugins.",
+  "owner": { "name": "OpenHATOS" },
+  "plugins": [
+    {
+      "name": "o2man",
+      "source": "./",
+      "description": "Manage and query OpenObserve: an o2man CLI skill plus a read-only MCP server for logs, metrics and traces."
+    }
+  ]
+}

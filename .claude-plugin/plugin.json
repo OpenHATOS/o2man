@@ -1,0 +1,41 @@
+{
+  "name": "o2man",
+  "version": "0.1.0",
+  "description": "Manage and query OpenObserve: an o2man CLI skill plus a read-only MCP server for logs, metrics and traces.",
+  "repository": "https://github.com/OpenHATOS/o2man",
+  "license": "MIT",
+  "keywords": ["openobserve", "observability", "logs", "metrics", "traces", "mcp"],
+  "userConfig": {
+    "openobserve_url": {
+      "type": "string",
+      "title": "OpenObserve URL",
+      "description": "Server base URL, e.g. https://o2.example.com. Leave empty to use OPENOBSERVE_URL from the environment or a sops secrets file.",
+      "required": false
+    },
+    "openobserve_email": {
+      "type": "string",
+      "title": "Login email",
+      "description": "Account the MCP server logs in as. Leave empty to use OPENOBSERVE_ROOT_EMAIL.",
+      "required": false
+    },
+    "openobserve_password": {
+      "type": "string",
+      "title": "Login password",
+      "description": "Stored in Claude Code's secure credential store. Leave empty to use OPENOBSERVE_ROOT_PASSWORD.",
+      "sensitive": true,
+      "required": false
+    },
+    "openobserve_org": {
+      "type": "string",
+      "title": "Organization",
+      "description": "OpenObserve organization. Leave empty for OPENOBSERVE_ORG, or `default`.",
+      "required": false
+    },
+    "sops_file": {
+      "type": "string",
+      "title": "sops secrets file",
+      "description": "Optional sops-encrypted env file holding the OPENOBSERVE_* variables, used when the values above and the environment are empty. Defaults to ~/secrets/secrets.env.",
+      "required": false
+    }
+  }
+}
