@@ -8,6 +8,9 @@ use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Client, Error, Method, encode_segment};
 
 /// Accepted time formats, shown in every time-parsing error.
 const TIME_FORMATS: &str = "use `now`, a relative time such as `15m`, `24h` or `7d` \
@@ -173,6 +176,182 @@ fn parse_relative(input: &str) -> Option<i64> {
         .and_then(|s| s.checked_mul(1_000_000))
 }
 
+/// Rows returned when no limit is given.
+pub const DEFAULT_LIMIT: u32 = 100;
+/// The most rows any query returns.
+pub const MAX_LIMIT: u32 = 1000;
+
+/// A default `PromQL` step aims for this many points, and is at least this many seconds.
+const TARGET_POINTS: u64 = 300;
+const MIN_STEP_SECS: u64 = 15;
+
+/// Applies the default row limit and the hard cap.
+///
+/// # Errors
+///
+/// Returns [`QueryError::InvalidLimit`] for a limit of zero.
+pub fn clamp_limit(limit: Option<u32>) -> Result<u32, QueryError> {
+    match limit {
+        None => Ok(DEFAULT_LIMIT),
+        Some(0) => Err(QueryError::InvalidLimit),
+        Some(n) => Ok(n.min(MAX_LIMIT)),
+    }
+}
+
+fn to_secs(us: i64) -> i64 {
+    us.div_euclid(1_000_000)
+}
+
+/// Every method is read-only. Each returns the server's JSON response as is.
+impl Client {
+    /// Lists streams of one type, with their stats.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] for network failures or a non-success status.
+    pub fn streams(&self, stream_type: StreamType) -> Result<Value, Error> {
+        self.get_json(&format!("/streams?type={}", stream_type.as_str()))
+    }
+
+    /// Returns a stream's field names and types.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] for network failures or a non-success status.
+    pub fn stream_schema(&self, stream: &str, stream_type: StreamType) -> Result<Value, Error> {
+        self.get_json(&format!(
+            "/streams/{}/schema?type={}",
+            encode_segment(stream),
+            stream_type.as_str()
+        ))
+    }
+
+    /// Runs an SQL query over one time range.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] for network failures or a non-success status,
+    /// which includes SQL the server rejects.
+    pub fn search(
+        &self,
+        sql: &str,
+        stream_type: StreamType,
+        range: TimeRange,
+        limit: u32,
+    ) -> Result<Value, Error> {
+        let body = json!({
+            "query": {
+                "sql": sql,
+                "start_time": range.start_us,
+                "end_time": range.end_us,
+                "from": 0,
+                "size": limit,
+            }
+        });
+        let text = self.request(
+            Method::Post,
+            &format!("/_search?type={}", stream_type.as_str()),
+            Some(&body),
+        )?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// Evaluates a `PromQL` expression at one instant.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] for network failures or a non-success status.
+    pub fn promql_query(&self, query: &str, time_us: i64) -> Result<Value, Error> {
+        self.get_json(&format!(
+            "/prometheus/api/v1/query?query={}&time={}",
+            encode_segment(query),
+            to_secs(time_us)
+        ))
+    }
+
+    /// Evaluates a `PromQL` expression over a range.
+    ///
+    /// Without a step, picks one that gives about 300 points, at least 15s.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] for network failures or a non-success status.
+    pub fn promql_range(
+        &self,
+        query: &str,
+        range: TimeRange,
+        step_secs: Option<u64>,
+    ) -> Result<Value, Error> {
+        let start = to_secs(range.start_us);
+        let end = to_secs(range.end_us);
+        let step = step_secs.unwrap_or_else(|| {
+            let span = u64::try_from(end - start).unwrap_or(0);
+            span.div_ceil(TARGET_POINTS).max(MIN_STEP_SECS)
+        });
+        self.get_json(&format!(
+            "/prometheus/api/v1/query_range?query={}&start={start}&end={end}&step={step}s",
+            encode_segment(query)
+        ))
+    }
+
+    /// Lists recent traces in a trace stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] for network failures or a non-success status.
+    pub fn search_traces(
+        &self,
+        stream: &str,
+        filter: Option<&str>,
+        range: TimeRange,
+        limit: u32,
+    ) -> Result<Value, Error> {
+        let filter = filter
+            .map(|f| format!("filter={}&", encode_segment(f)))
+            .unwrap_or_default();
+        self.get_json(&format!(
+            "/{}/traces/latest?{filter}start_time={}&end_time={}&from=0&size={limit}",
+            encode_segment(stream),
+            range.start_us,
+            range.end_us
+        ))
+    }
+
+    /// Returns every span of one trace, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidQuery`] without sending anything when
+    /// `trace_id` is not hex or `stream` contains a double quote, and any
+    /// other [`Error`] the search returns.
+    pub fn get_trace(
+        &self,
+        stream: &str,
+        trace_id: &str,
+        range: TimeRange,
+    ) -> Result<Value, Error> {
+        if trace_id.is_empty() || !trace_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(QueryError::InvalidIdentifier(format!(
+                "trace_id must be hexadecimal, got `{trace_id}`"
+            ))
+            .into());
+        }
+        if stream.is_empty() || stream.contains('"') {
+            return Err(
+                QueryError::InvalidIdentifier(format!("invalid stream name `{stream}`")).into(),
+            );
+        }
+        let sql =
+            format!("SELECT * FROM \"{stream}\" WHERE trace_id = '{trace_id}' ORDER BY start_time");
+        self.search(&sql, StreamType::Traces, range, MAX_LIMIT)
+    }
+
+    fn get_json(&self, path: &str) -> Result<Value, Error> {
+        let text = self.request(Method::Get, path, None)?;
+        Ok(serde_json::from_str(&text)?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +424,220 @@ mod tests {
         assert_eq!(StreamType::default(), StreamType::Logs);
         assert_eq!(StreamType::Logs.as_str(), "logs");
         assert!("bogus".parse::<StreamType>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod client_tests {
+    use serde_json::json;
+
+    use super::super::test_support::serve_once;
+    use super::super::{Client, Config, Error};
+    use super::*;
+
+    const RANGE: TimeRange = TimeRange {
+        start_us: 1,
+        end_us: 2,
+    };
+
+    fn client_for(base: &str) -> Client {
+        Client::new(Config::new(base, "default", "root@example.com", "pw"))
+    }
+
+    fn hour_range() -> TimeRange {
+        TimeRange {
+            start_us: 0,
+            end_us: 3_600_000_000,
+        }
+    }
+
+    #[test]
+    fn streams_sends_type() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base).streams(StreamType::Metrics).unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("GET /api/default/streams?type=metrics "),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn stream_schema_encodes_name() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base)
+            .stream_schema("my logs/x", StreamType::Logs)
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("GET /api/default/streams/my%20logs%2Fx/schema?type=logs "),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn search_posts_query_body() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        let value = client_for(&base)
+            .search("SELECT 1", StreamType::Logs, RANGE, DEFAULT_LIMIT)
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("POST /api/default/_search?type=logs "),
+            "{request}"
+        );
+        for part in [
+            r#""sql":"SELECT 1""#,
+            r#""start_time":1"#,
+            r#""end_time":2"#,
+            r#""size":100"#,
+        ] {
+            assert!(request.contains(part), "missing {part} in {request}");
+        }
+        assert_eq!(value, json!({"ok": true}));
+    }
+
+    #[test]
+    fn promql_query_sends_seconds() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base)
+            .promql_query("up == 1", 1_796_644_800_000_000)
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with(
+                "GET /api/default/prometheus/api/v1/query?query=up%20%3D%3D%201&time=1796644800 "
+            ),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn promql_range_default_step_for_one_hour() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base)
+            .promql_range("up", hour_range(), None)
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with(
+                "GET /api/default/prometheus/api/v1/query_range?query=up&start=0&end=3600&step=15s "
+            ),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn promql_range_default_step_for_seven_days() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        let week = TimeRange {
+            start_us: 0,
+            end_us: 7 * 86_400 * 1_000_000,
+        };
+        client_for(&base).promql_range("up", week, None).unwrap();
+        let request = server.join().unwrap();
+        assert!(request.contains("&step=2016s "), "{request}");
+    }
+
+    #[test]
+    fn promql_range_uses_given_step() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base)
+            .promql_range("up", hour_range(), Some(60))
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(request.contains("&step=60s "), "{request}");
+    }
+
+    #[test]
+    fn search_traces_omits_missing_filter() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base)
+            .search_traces("default", None, RANGE, 10)
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with(
+                "GET /api/default/default/traces/latest?start_time=1&end_time=2&from=0&size=10 "
+            ),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn search_traces_encodes_filter() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base)
+            .search_traces("default", Some("service_name='api'"), RANGE, 10)
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.contains("?filter=service_name%3D%27api%27&start_time=1"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn get_trace_rejects_quote_injection() {
+        // Nothing listens on port 9, so a sent request would fail differently.
+        let err = client_for("http://127.0.0.1:9")
+            .get_trace("default", "x' OR '1'='1", RANGE)
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidQuery(QueryError::InvalidIdentifier(_))),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn get_trace_rejects_quoted_stream() {
+        let err = client_for("http://127.0.0.1:9")
+            .get_trace("a\" OR 1=1 --", "abc123", RANGE)
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidQuery(QueryError::InvalidIdentifier(_))),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn get_trace_builds_sql() {
+        let (base, server) = serve_once("200 OK", r#"{"ok":true}"#);
+        client_for(&base)
+            .get_trace("default", "abc123", RANGE)
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("POST /api/default/_search?type=traces "),
+            "{request}"
+        );
+        assert!(
+            request.contains(
+                r#"SELECT * FROM \"default\" WHERE trace_id = 'abc123' ORDER BY start_time"#
+            ),
+            "{request}"
+        );
+        assert!(request.contains(r#""size":1000"#), "{request}");
+    }
+
+    #[test]
+    fn clamp_limit_defaults_caps_and_rejects_zero() {
+        assert_eq!(clamp_limit(None), Ok(100));
+        assert_eq!(clamp_limit(Some(5000)), Ok(1000));
+        assert_eq!(clamp_limit(Some(7)), Ok(7));
+        assert_eq!(clamp_limit(Some(0)), Err(QueryError::InvalidLimit));
+    }
+
+    #[test]
+    fn api_error_passes_status() {
+        let (base, server) = serve_once("400 Bad Request", r#"{"message":"bad sql"}"#);
+        let err = client_for(&base)
+            .search("SELEC", StreamType::Logs, RANGE, 10)
+            .unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(&err, Error::Api { status: 400, message } if message == "bad sql"),
+            "{err:?}"
+        );
     }
 }
