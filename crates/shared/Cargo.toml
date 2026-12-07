@@ -1,0 +1,17 @@
+[package]
+name = "o2man-shared"
+description = "Shared domain logic for the o2man CLI and GUI. Has no UI dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+ureq = "3.6.0"
