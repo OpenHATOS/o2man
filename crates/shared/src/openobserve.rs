@@ -16,6 +16,7 @@
 //! sops exec-env "$HOME/secrets/secrets.env" 'cargo run -p o2man-cli -- ping'
 //! ```
 
+pub mod query;
 pub mod tokens;
 pub mod users;
 
@@ -50,6 +51,8 @@ pub enum Error {
     },
     /// The server answered, but the body was not the JSON we expected.
     Json(serde_json::Error),
+    /// A query argument was rejected before any request was sent.
+    InvalidQuery(query::QueryError),
 }
 
 impl fmt::Display for Error {
@@ -61,6 +64,7 @@ impl fmt::Display for Error {
                 write!(f, "OpenObserve returned HTTP {status}: {message}")
             }
             Self::Json(err) => write!(f, "unexpected OpenObserve response: {err}"),
+            Self::InvalidQuery(err) => write!(f, "{err}"),
         }
     }
 }
@@ -71,6 +75,7 @@ impl std::error::Error for Error {
             Self::MissingVar(_) | Self::Api { .. } => None,
             Self::Request(err) => Some(err),
             Self::Json(err) => Some(err),
+            Self::InvalidQuery(err) => Some(err),
         }
     }
 }
@@ -78,6 +83,12 @@ impl std::error::Error for Error {
 impl From<ureq::Error> for Error {
     fn from(err: ureq::Error) -> Self {
         Self::Request(err)
+    }
+}
+
+impl From<query::QueryError> for Error {
+    fn from(err: query::QueryError) -> Self {
+        Self::InvalidQuery(err)
     }
 }
 
