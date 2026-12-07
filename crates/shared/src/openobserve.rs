@@ -214,9 +214,16 @@ impl Client {
     /// server's message can be reported in [`Error::Api`].
     #[must_use]
     pub fn new(config: Config) -> Self {
+        Self::with_timeout(config, Duration::from_secs(10))
+    }
+
+    /// Creates a client with a custom overall request timeout, for slow
+    /// calls such as searches over long time ranges.
+    #[must_use]
+    pub fn with_timeout(config: Config, timeout: Duration) -> Self {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(10)))
+                .timeout_global(Some(timeout))
                 .http_status_as_error(false)
                 .build(),
         );
@@ -425,6 +432,26 @@ mod tests {
 
     fn client_for(base: &str) -> Client {
         Client::new(Config::new(base, "default", "root@example.com", "pw"))
+    }
+
+    #[test]
+    fn with_timeout_gives_up_on_a_silent_server() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        // Accept the connection but never answer.
+        let _hold = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+            drop(stream);
+        });
+        let client = Client::with_timeout(
+            Config::new(&base, "default", "root@example.com", "pw"),
+            Duration::from_millis(200),
+        );
+        let started = std::time::Instant::now();
+        let err = client.list_streams().unwrap_err();
+        assert!(matches!(err, Error::Request(_)), "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     fn assert_basic_auth(request: &str) {

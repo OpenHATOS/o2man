@@ -87,7 +87,7 @@ Tools (none of them change anything on the server):
 | `search_traces` | List recent traces, optionally filtered by an SQL condition |
 | `get_trace` | Get every span of one trace by its hexadecimal ID |
 
-Call `list_streams` and `get_stream_schema` before writing SQL. In SQL, quote stream names in double quotes; `_timestamp` is in epoch microseconds.
+Call `list_streams` and `get_stream_schema` before writing SQL. `search` accepts only a single `SELECT` or `WITH` query. In SQL, quote stream names in double quotes; `_timestamp` is in epoch microseconds.
 
 Times accept `now`, a relative time such as `15m`, `24h` or `7d` (meaning that long ago; units `s`, `m`, `h`, `d`, `w`), an RFC 3339 timestamp, or epoch microseconds. The default range is the last hour. Row limits default to 100 and are capped at 1000.
 

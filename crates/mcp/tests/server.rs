@@ -102,7 +102,8 @@ async fn api_error_is_tool_error() {
     let client = connect(&base).await;
     let result = client
         .call_tool(
-            CallToolRequestParams::new("search").with_arguments(args(&json!({"sql": "SELEC"}))),
+            CallToolRequestParams::new("search")
+                .with_arguments(args(&json!({"sql": "SELECT nope"}))),
         )
         .await
         .unwrap();
@@ -137,4 +138,17 @@ async fn unknown_stream_type_is_invalid_params() {
         )
         .await;
     assert!(outcome.is_err());
+}
+
+#[tokio::test]
+async fn writing_sql_is_invalid_params() {
+    let client = connect("http://127.0.0.1:9").await;
+    let outcome = client
+        .call_tool(
+            CallToolRequestParams::new("search")
+                .with_arguments(args(&json!({"sql": "DROP TABLE logs"}))),
+        )
+        .await;
+    let err = outcome.expect_err("a write should be refused before sending");
+    assert!(err.to_string().contains("SELECT"), "{err}");
 }

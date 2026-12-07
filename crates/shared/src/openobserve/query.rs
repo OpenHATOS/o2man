@@ -17,6 +17,10 @@ const TIME_FORMATS: &str = "use `now`, a relative time such as `15m`, `24h` or `
      (units s, m, h, d, w; meaning that long ago), an RFC 3339 timestamp, \
      or epoch microseconds";
 
+/// Epoch microseconds below this (early 1973) are almost certainly seconds
+/// or milliseconds passed by mistake.
+const MIN_EPOCH_MICROS: i64 = 100_000_000_000_000;
+
 /// Default look-back when no start time is given.
 const DEFAULT_START: &str = "1h";
 
@@ -71,15 +75,26 @@ pub enum QueryError {
     InvalidLimit,
     /// A name or ID that is malformed or unsafe to put in a query.
     InvalidIdentifier(String),
+    /// SQL that is not a single read-only query.
+    NotReadOnly(String),
 }
 
 impl fmt::Display for QueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidTime(value) => write!(f, "invalid time `{value}`: {TIME_FORMATS}"),
+            Self::InvalidTime(value) => {
+                write!(f, "invalid time `{value}`: {TIME_FORMATS}")?;
+                if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+                    write!(f, " (this looks like epoch seconds or milliseconds)")?;
+                }
+                Ok(())
+            }
             Self::StartAfterEnd => write!(f, "start time is after end time"),
             Self::InvalidLimit => write!(f, "limit must be at least 1"),
             Self::InvalidIdentifier(message) => write!(f, "{message}"),
+            Self::NotReadOnly(reason) => {
+                write!(f, "only a single SELECT or WITH query is allowed: {reason}")
+            }
         }
     }
 }
@@ -139,7 +154,11 @@ pub fn parse_time(input: &str, now_us: i64) -> Result<i64, QueryError> {
         return Ok(now_us);
     }
     if !input.is_empty() && input.bytes().all(|b| b.is_ascii_digit()) {
-        return input.parse::<i64>().map_err(|_| invalid());
+        let micros = input.parse::<i64>().map_err(|_| invalid())?;
+        if micros < MIN_EPOCH_MICROS {
+            return Err(invalid());
+        }
+        return Ok(micros);
     }
     if let Some(at) = parse_relative(input).and_then(|ago| now_us.checked_sub(ago)) {
         return Ok(at);
@@ -198,6 +217,59 @@ pub fn clamp_limit(limit: Option<u32>) -> Result<u32, QueryError> {
     }
 }
 
+/// Checks that `sql` is one statement starting with `SELECT` or `WITH`.
+///
+/// This is a guard on top of the server's own checks: the client logs in as
+/// root, so a write must never reach the server by accident.
+///
+/// # Errors
+///
+/// Returns [`QueryError::NotReadOnly`] for any other first keyword, or for a
+/// `;` outside quotes that is followed by more text.
+pub fn check_read_only_sql(sql: &str) -> Result<(), QueryError> {
+    let body = skip_comments(sql);
+    let keyword: String = body
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if keyword != "SELECT" && keyword != "WITH" {
+        return Err(QueryError::NotReadOnly(if keyword.is_empty() {
+            "no statement found".to_owned()
+        } else {
+            format!("statement starts with `{keyword}`")
+        }));
+    }
+    let mut quote: Option<char> = None;
+    for (index, ch) in body.char_indices() {
+        match (quote, ch) {
+            (Some(open), _) if ch == open => quote = None,
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, ';') if !body[index + 1..].trim().is_empty() => {
+                return Err(QueryError::NotReadOnly(
+                    "more than one statement".to_owned(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Returns `sql` without leading whitespace, `--` comments and `/* */` comments.
+fn skip_comments(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start();
+        if let Some(rest) = sql.strip_prefix("--") {
+            sql = rest.split_once('\n').map_or("", |(_, after)| after);
+        } else if let Some(rest) = sql.strip_prefix("/*") {
+            sql = rest.split_once("*/").map_or("", |(_, after)| after);
+        } else {
+            return sql;
+        }
+    }
+}
+
 fn to_secs(us: i64) -> i64 {
     us.div_euclid(1_000_000)
 }
@@ -239,6 +311,7 @@ impl Client {
         range: TimeRange,
         limit: u32,
     ) -> Result<Value, Error> {
+        check_read_only_sql(sql)?;
         let body = json!({
             "query": {
                 "sql": sql,
@@ -424,6 +497,45 @@ mod tests {
         assert_eq!(StreamType::default(), StreamType::Logs);
         assert_eq!(StreamType::Logs.as_str(), "logs");
         assert!("bogus".parse::<StreamType>().is_err());
+    }
+
+    #[test]
+    fn small_integers_are_rejected_as_likely_seconds() {
+        let err = parse_time("1796644800", NOW).unwrap_err();
+        assert!(matches!(err, QueryError::InvalidTime(_)), "{err:?}");
+        assert!(err.to_string().contains("looks like epoch seconds"), "{err}");
+        assert!(parse_time("1796644800000", NOW).is_err());
+    }
+
+    #[test]
+    fn read_only_sql_is_accepted() {
+        for sql in [
+            "SELECT 1",
+            "  -- note\n/* block */ select count(*) FROM \"logs\"",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "SELECT ';' AS semi, \"a;b\" FROM t",
+            "SELECT 1;  ",
+        ] {
+            assert_eq!(check_read_only_sql(sql), Ok(()), "{sql}");
+        }
+    }
+
+    #[test]
+    fn writing_sql_is_rejected() {
+        for sql in [
+            "",
+            "DELETE FROM x",
+            "CREATE TABLE t AS SELECT 1",
+            "COPY (SELECT 1) TO '/tmp/x'",
+            "SELECT 1; DROP TABLE x",
+            "/* SELECT */ INSERT INTO x VALUES (1)",
+            "SELECTED",
+        ] {
+            assert!(
+                matches!(check_read_only_sql(sql), Err(QueryError::NotReadOnly(_))),
+                "{sql}"
+            );
+        }
     }
 }
 
@@ -629,10 +741,21 @@ mod client_tests {
     }
 
     #[test]
+    fn search_rejects_writing_sql_without_sending() {
+        let err = client_for("http://127.0.0.1:9")
+            .search("DROP TABLE x", StreamType::Logs, RANGE, 10)
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidQuery(QueryError::NotReadOnly(_))),
+            "{err:?}"
+        );
+    }
+
+    #[test]
     fn api_error_passes_status() {
         let (base, server) = serve_once("400 Bad Request", r#"{"message":"bad sql"}"#);
         let err = client_for(&base)
-            .search("SELEC", StreamType::Logs, RANGE, 10)
+            .search("SELECT nope", StreamType::Logs, RANGE, 10)
             .unwrap_err();
         server.join().unwrap();
         assert!(
