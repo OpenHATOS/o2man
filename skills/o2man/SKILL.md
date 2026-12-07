@@ -64,3 +64,31 @@ Custom roles and per-resource permissions are not supported by this server. Perm
 5. **Be careful with `root`.** Do not assign the `root` role, and do not remove or demote the login account, unless the user asks for that exact change.
 6. **Use the exit status.** The CLI exits `0` on success and `1` on any error. On error it prints `error: <message>` to stderr. Read that message instead of retrying blindly. Errors such as `OpenObserve returned HTTP 401` mean bad credentials, and `HTTP 403` means the account lacks permission.
 7. **Report results without the secrets.** After a successful change, say what changed (for example, "set alice@example.com to viewer"), not the values involved.
+
+## MCP server
+
+`o2man-mcp` is a read-only MCP server for querying OpenObserve logs, metrics and traces. It speaks MCP over stdio and reads the same environment variables as the CLI. The rule above applies: never print their values.
+
+Register it with Claude Code, injecting the secrets into the server process only:
+
+```sh
+claude mcp add o2man -- sops exec-env "$HOME/secrets/secrets.env" o2man-mcp
+```
+
+Tools (none of them change anything on the server):
+
+| Tool | What it does |
+| --- | --- |
+| `list_streams` | List streams of one type (`logs`, `metrics` or `traces`) with their stats |
+| `get_stream_schema` | Show a stream's field names and types |
+| `search` | Run SQL over a time range |
+| `promql_query` | Evaluate PromQL at one instant |
+| `promql_range` | Evaluate PromQL over a time range |
+| `search_traces` | List recent traces, optionally filtered by an SQL condition |
+| `get_trace` | Get every span of one trace by its hexadecimal ID |
+
+Call `list_streams` and `get_stream_schema` before writing SQL. In SQL, quote stream names in double quotes; `_timestamp` is in epoch microseconds.
+
+Times accept `now`, a relative time such as `15m`, `24h` or `7d` (meaning that long ago; units `s`, `m`, `h`, `d`, `w`), an RFC 3339 timestamp, or epoch microseconds. The default range is the last hour. Row limits default to 100 and are capped at 1000.
+
+User, role and token management is not available through the MCP server. Use the CLI commands above for those.
