@@ -4,7 +4,14 @@
   "description": "Manage and query OpenObserve: an o2man CLI skill plus a read-only MCP server for logs, metrics and traces.",
   "repository": "https://github.com/OpenHATOS/o2man",
   "license": "MIT",
-  "keywords": ["openobserve", "observability", "logs", "metrics", "traces", "mcp"],
+  "keywords": [
+    "openobserve",
+    "observability",
+    "logs",
+    "metrics",
+    "traces",
+    "mcp"
+  ],
   "userConfig": {
     "openobserve_url": {
       "type": "string",
@@ -36,6 +43,18 @@
       "title": "sops secrets file",
       "description": "Optional sops-encrypted env file holding the OPENOBSERVE_* variables, used when the values above and the environment are empty. Defaults to ~/secrets/secrets.env.",
       "required": false
+    }
+  },
+  "mcpServers": {
+    "o2man": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-launch.sh",
+      "env": {
+        "O2MAN_URL": "${user_config.openobserve_url}",
+        "O2MAN_EMAIL": "${user_config.openobserve_email}",
+        "O2MAN_PASSWORD": "${user_config.openobserve_password}",
+        "O2MAN_ORG": "${user_config.openobserve_org}",
+        "O2MAN_SOPS_FILE": "${user_config.sops_file}"
+      }
     }
   }
 }
