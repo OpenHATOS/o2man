@@ -152,3 +152,18 @@ async fn writing_sql_is_invalid_params() {
     let err = outcome.expect_err("a write should be refused before sending");
     assert!(err.to_string().contains("SELECT"), "{err}");
 }
+
+#[tokio::test]
+async fn promql_tools_say_a_metric_name_is_required() {
+    let client = connect("http://127.0.0.1:9").await;
+    for tool in client.list_all_tools().await.unwrap() {
+        if tool.name.starts_with("promql_") {
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(
+                description.contains("metric name"),
+                "{}: {description}",
+                tool.name
+            );
+        }
+    }
+}

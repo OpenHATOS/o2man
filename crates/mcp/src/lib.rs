@@ -161,6 +161,8 @@ Limit 1-1000, default 100."
 
     #[tool(
         description = "Evaluate a PromQL expression over metrics at one instant. Read-only. \
+OpenObserve requires a metric name in every selector: `rate(http_requests_total[5m])` works, \
+`{__name__=~\"http_.*\"}` is rejected. Use list_streams with stream_type metrics to find names. \
 Time: `now` (default), `15m`/`24h` ago, RFC 3339, or epoch microseconds."
     )]
     async fn promql_query(
@@ -176,6 +178,8 @@ Time: `now` (default), `15m`/`24h` ago, RFC 3339, or epoch microseconds."
 
     #[tool(
         description = "Evaluate a PromQL expression over metrics across a time range. Read-only. \
+OpenObserve requires a metric name in every selector: `rate(http_requests_total[5m])` works, \
+`{__name__=~\"http_.*\"}` is rejected. Use list_streams with stream_type metrics to find names. \
 Times: `now`, `15m`/`24h`/`7d` ago, RFC 3339, or epoch microseconds. Default range: last hour."
     )]
     async fn promql_range(

@@ -503,7 +503,10 @@ mod tests {
     fn small_integers_are_rejected_as_likely_seconds() {
         let err = parse_time("1796644800", NOW).unwrap_err();
         assert!(matches!(err, QueryError::InvalidTime(_)), "{err:?}");
-        assert!(err.to_string().contains("looks like epoch seconds"), "{err}");
+        assert!(
+            err.to_string().contains("looks like epoch seconds"),
+            "{err}"
+        );
         assert!(parse_time("1796644800000", NOW).is_err());
     }
 
